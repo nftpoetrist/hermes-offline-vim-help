@@ -1,0 +1,26 @@
+name: offline-vim-help
+version: 0.1.0
+manifest_version: 2
+api_version: 1
+description: Search and read the Vim (and Neovim) help on this machine the way :help does, with installed plugins' help and translations
+author: nftpoetrist
+license: MIT
+homepage: https://github.com/nftpoetrist/hermes-offline-vim-help
+tags: [vim, neovim, help, documentation, offline, reference]
+requires_hermes: ">=0.23.4"
+provides_tools:
+  - vim_help_list
+  - vim_help_search
+  - vim_help_read
+config_schema:
+  paths:
+    type: list
+    default: []
+    description: >-
+      Vim help folders (a doc folder with a tags file, such as /usr/share/vim/vim91/doc), tags files,
+      or folders to look for help folders in (such as ~/.vim or ~/.local/share/nvim, up to six levels
+      down). A doc folder without a tags file is read too: its tags are made the way :helptags makes them.
+  max_chars:
+    type: int
+    default: 12000
+    description: Characters of help text vim_help_read returns per call (1000-100000); longer entries are read in parts.

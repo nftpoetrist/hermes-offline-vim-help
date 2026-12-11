@@ -444,7 +444,18 @@ def vim_regex(pattern: str) -> str:
     i, n = 0, len(pattern)
     atom_before = False  # whether a quantifier here has something to apply to
     branch_starts = [0]  # where the current branch begins in out, per open group
+    group_has_repeat = [False]
+    closed_repeated_group = False
+
+    def append_repeat(token: str) -> None:
+        if repeats_group:
+            raise LookupFailed("pattern too complex")
+        group_has_repeat[-1] = True
+        out.append(token)
+
     while i < n:
+        repeats_group = closed_repeated_group
+        closed_repeated_group = False
         c = pattern[i]
         if c == "\\" and i + 1 < n:
             d = pattern[i + 1]
@@ -452,15 +463,19 @@ def vim_regex(pattern: str) -> str:
             if d == "(":
                 out.append("(")
                 branch_starts.append(len(out))
+                group_has_repeat.append(False)
                 atom_before = False
             elif d == "%" and pattern[i:i + 1] == "(":
                 out.append("(?:")
                 branch_starts.append(len(out))
+                group_has_repeat.append(False)
                 i += 1
                 atom_before = False
             elif d == ")":
                 if len(branch_starts) > 1:
                     branch_starts.pop()
+                    closed_repeated_group = group_has_repeat.pop()
+                    group_has_repeat[-1] |= closed_repeated_group
                 out.append(")")
                 atom_before = True
             elif d == "|":
@@ -468,7 +483,7 @@ def vim_regex(pattern: str) -> str:
                 branch_starts[-1] = len(out)
                 atom_before = False
             elif d in "+=?" and atom_before:
-                out.append("+" if d == "+" else "?")
+                append_repeat("+" if d == "+" else "?")
                 atom_before = False
             elif d == "{" and atom_before:
                 end = pattern.find("}", i)
@@ -484,7 +499,7 @@ def vim_regex(pattern: str) -> str:
                     else:
                         low, high = body.split(",")
                         quantifier = "{%s,%s}" % (low or "0", high)
-                    out.append(quantifier + ("?" if lazy else ""))
+                    append_repeat(quantifier + ("?" if lazy else ""))
                     atom_before = False
                 else:
                     out.append(re.escape("{"))
@@ -555,7 +570,7 @@ def vim_regex(pattern: str) -> str:
             atom_before = True
             continue
         if c == "*" and atom_before:
-            out.append("*")
+            append_repeat("*")
             atom_before = False
         elif c == ".":
             out.append(".")
@@ -629,8 +644,9 @@ def find_help_tags(collections: list[Collection], query: str, problems: list[str
     query, lang_wanted = split_lang(query)
     pattern = help_pattern(query)
     try:
-        regex_ic = re.compile(vim_regex(pattern), re.IGNORECASE)
-        regex_case = re.compile(vim_regex(pattern))
+        translated = vim_regex(pattern)
+        regex_ic = re.compile(translated, re.IGNORECASE)
+        regex_case = re.compile(translated)
     except (re.error, RecursionError):
         return [], pattern  # Vim gives up when the pattern does not compile (tag.c, find_tags)
     raw_pattern = pattern.encode("utf-8")

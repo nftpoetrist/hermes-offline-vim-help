@@ -280,6 +280,28 @@ def test_regex_queries_follow_vim_patterns(tools):
     assert _search(tools, query="\\(nu")["total"] == 0  # does not compile: Vim finds nothing either
 
 
+@pytest.mark.parametrize("repeat", ["*", r"\+", r"\=", r"\?", r"\{1,2}", r"\{-}"])
+def test_refuses_repeating_a_group_that_contains_a_repeat(library, repeat):
+    for group in (r"\(.\+\)", r"\%(\(a*\)\)", r"\(a*\|b\)"):
+        with pytest.raises(library.LookupFailed, match="pattern too complex"):
+            library.vim_regex(group + repeat)
+
+
+def test_repeat_guard_preserves_independent_atoms_and_literals(library):
+    assert library.vim_regex(r"\(a\+\)b*") == "(a+)b*"
+    assert library.vim_regex(r"\(a\+\)\(b\)*") == "(a+)(b)*"
+    assert library.vim_regex(r"\([*]\)\+") == "([*])+"
+
+
+def test_nested_repeat_is_reported_by_both_tag_tools(plugin, tmp_path):
+    doc = tmp_path / "doc"
+    _write(doc / "demo.txt", "*" + "a" * 40 + "*\n")
+    tools = _tools(plugin, {"paths": [str(doc)]})
+    query = r"\(?\+\)\+"
+    assert _search(tools, query=query)["error"] == "pattern too complex"
+    assert _read(tools, tag=query)["error"] == "pattern too complex"
+
+
 def test_a_query_ending_in_a_language_looks_in_that_language(tools):
     english = _search(tools, query="'nu'")["results"]
     assert [(r["tag"], r["lang"]) for r in english] == [("'nu'", "en"), ("'nu'", "ja")]

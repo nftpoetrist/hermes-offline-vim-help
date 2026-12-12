@@ -302,6 +302,19 @@ def test_nested_repeat_is_reported_by_both_tag_tools(plugin, tmp_path):
     assert _read(tools, tag=query)["error"] == "pattern too complex"
 
 
+def test_unbounded_repeat_budget(library):
+    for atom in ("a*", r"a\+", r"a\{2,}", r"a\{-}"):
+        assert library.vim_regex(atom * 6)
+        with pytest.raises(library.LookupFailed, match="pattern too complex"):
+            library.vim_regex(atom * 7)
+
+
+def test_wildcard_budget_is_reported_by_both_tag_tools(tools):
+    query = "*" * 7
+    assert _search(tools, query=query)["error"] == "pattern too complex"
+    assert _read(tools, tag=query)["error"] == "pattern too complex"
+
+
 def test_a_query_ending_in_a_language_looks_in_that_language(tools):
     english = _search(tools, query="'nu'")["results"]
     assert [(r["tag"], r["lang"]) for r in english] == [("'nu'", "en"), ("'nu'", "ja")]

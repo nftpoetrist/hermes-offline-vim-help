@@ -447,8 +447,13 @@ def vim_regex(pattern: str) -> str:
     group_has_repeat = [False]
     closed_repeated_group = False
 
+    unbounded_repeats = 0
+
     def append_repeat(token: str) -> None:
-        if repeats_group:
+        nonlocal unbounded_repeats
+        if token.startswith(("*", "+")) or token.rstrip("?").endswith(",}"):
+            unbounded_repeats += 1
+        if repeats_group or unbounded_repeats > 6:
             raise LookupFailed("pattern too complex")
         group_has_repeat[-1] = True
         out.append(token)

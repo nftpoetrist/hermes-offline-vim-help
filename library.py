@@ -7,6 +7,7 @@ link syntax is the one of ``runtime/syntax/help.vim``.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import time
@@ -21,6 +22,9 @@ MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_QUERY_CHARS = 200
 MAX_LINKS = 100
 SEARCH_SECONDS = 60.0
+TAG_SECONDS = 5.0  # for matching one pattern against every tag
+MAX_CHOICES = 6  # variable repeats and grouped alternatives in one pattern
+MAX_TAG_STEPS = 100_000_000  # ways a pattern may be tried on one tag (well under a second)
 WALK_DEPTH = 6
 WALK_BUDGET = 20_000  # folders looked at under one configured path
 TAG_MANY = 300  # :help keeps the best 300 matches (vim.h)
@@ -440,27 +444,40 @@ def _number_escape(text: str, at: int) -> tuple[int, int] | None:
 
 def vim_regex(pattern: str) -> str:
     """A Python regex for a Vim pattern with 'magic' set (the constructs :help patterns use)."""
+    return _translate(pattern)[0]
+
+
+def _translate(pattern: str) -> tuple[str, int]:
+    """The Python regex and its number of choices: what a backtracking matcher may have to retry.
+
+    Python's ``re`` cannot be interrupted, so patterns whose work could explode are refused here:
+    more than ``MAX_CHOICES`` choices, or a repeated group that itself holds a choice.
+    """
     out: list[str] = []
     i, n = 0, len(pattern)
     atom_before = False  # whether a quantifier here has something to apply to
     branch_starts = [0]  # where the current branch begins in out, per open group
-    group_has_repeat = [False]
-    closed_repeated_group = False
+    group_varies = [False]  # whether the open group holds a repeat or an alternation, at any depth
+    closed_varying_group = False
+    choices = 0
 
-    unbounded_repeats = 0
+    def add_choice() -> None:
+        nonlocal choices
+        choices += 1
+        if choices > MAX_CHOICES:
+            raise LookupFailed("pattern too complex")
 
     def append_repeat(token: str) -> None:
-        nonlocal unbounded_repeats
-        if token.startswith(("*", "+")) or token.rstrip("?").endswith(",}"):
-            unbounded_repeats += 1
-        if repeats_group or unbounded_repeats > 6:
+        if repeats_varying_group:
             raise LookupFailed("pattern too complex")
-        group_has_repeat[-1] = True
+        if not token.startswith("{") or "," in token:  # only "{n}" leaves nothing to try again
+            add_choice()
+        group_varies[-1] = True
         out.append(token)
 
     while i < n:
-        repeats_group = closed_repeated_group
-        closed_repeated_group = False
+        repeats_varying_group = closed_varying_group
+        closed_varying_group = False
         c = pattern[i]
         if c == "\\" and i + 1 < n:
             d = pattern[i + 1]
@@ -468,22 +485,25 @@ def vim_regex(pattern: str) -> str:
             if d == "(":
                 out.append("(")
                 branch_starts.append(len(out))
-                group_has_repeat.append(False)
+                group_varies.append(False)
                 atom_before = False
             elif d == "%" and pattern[i:i + 1] == "(":
                 out.append("(?:")
                 branch_starts.append(len(out))
-                group_has_repeat.append(False)
+                group_varies.append(False)
                 i += 1
                 atom_before = False
             elif d == ")":
                 if len(branch_starts) > 1:
                     branch_starts.pop()
-                    closed_repeated_group = group_has_repeat.pop()
-                    group_has_repeat[-1] |= closed_repeated_group
+                    closed_varying_group = group_varies.pop()
+                    group_varies[-1] |= closed_varying_group
                 out.append(")")
                 atom_before = True
             elif d == "|":
+                if len(branch_starts) > 1:  # alternatives outside groups are tried once each
+                    add_choice()
+                    group_varies[-1] = True
                 out.append("|")
                 branch_starts[-1] = len(out)
                 atom_before = False
@@ -592,7 +612,7 @@ def vim_regex(pattern: str) -> str:
             out.append(re.escape(c))
             atom_before = True
         i += 1
-    return "".join(out)
+    return "".join(out), choices
 
 
 def help_heuristic(tag: str, offset: int, wrong_case: bool) -> int:
@@ -649,7 +669,7 @@ def find_help_tags(collections: list[Collection], query: str, problems: list[str
     query, lang_wanted = split_lang(query)
     pattern = help_pattern(query)
     try:
-        translated = vim_regex(pattern)
+        translated, choices = _translate(pattern)
         regex_ic = re.compile(translated, re.IGNORECASE)
         regex_case = re.compile(translated)
     except (re.error, RecursionError):
@@ -663,6 +683,7 @@ def find_help_tags(collections: list[Collection], query: str, problems: list[str
         length = next((k for k, b in enumerate(rest) if chr(b) in ".[~*\\$"), len(rest))
         head = rest[:length].lower()
     best: dict[tuple[str, str], Match] = {}
+    deadline = None
     for collection in collections:
         if lang_wanted and collection.lang != lang_wanted:
             continue
@@ -678,6 +699,13 @@ def find_help_tags(collections: list[Collection], query: str, problems: list[str
             if len(raw) == len(raw_pattern) and tag.name.lower() == pattern.lower():
                 offset, wrong_case = 0, tag.name != pattern
             else:
+                # A match is tried from every character, and each choice can end at every character.
+                if math.comb(len(tag.name) + choices + 1, choices + 1) > MAX_TAG_STEPS:
+                    raise LookupFailed("pattern too complex")
+                now = time.monotonic()
+                deadline = deadline or now + TAG_SECONDS
+                if now > deadline:
+                    raise LookupFailed(f"pattern too complex: not matched within {TAG_SECONDS:g} s")
                 found = regex_ic.search(tag.name)
                 if not found:
                     continue

@@ -108,6 +108,12 @@ Neovim; with Homebrew it is under `/opt/homebrew/share/nvim/runtime/doc`.
 - **No credentials, no shell commands, no background work.** Vim is not needed and never started.
 - **Bounded reading.** A file over 32 MB is not read. Looking for help folders stops after 20,000
   folders under one path. A text search stops after 60 seconds and says so (`stopped_early`).
+- **Bounded matching.** One query cannot hang a tag search. These answer `pattern too complex`:
+  - a pattern with more than six variable repeats (`*`, `\+`, `\=`, `\{n,m}`, ...) and alternatives
+    inside groups, counted together;
+  - a repeat on a group that holds a repeat or an alternative, such as `\(a\|b\)*`;
+  - a pattern with too many ways to match a very long tag, or not matched against every tag within
+    5 seconds.
 - **Content is third-party text.** Help text is returned to the model as its authors wrote it.
 
 ## Limits
@@ -120,6 +126,8 @@ Neovim; with Homebrew it is under `/opt/homebrew/share/nvim/runtime/doc`.
   - reading an entry 0.07 s.
 
   Pass `source` or `lang` to search less.
+- Vim runs some patterns that this plugin refuses as too complex (see "Bounded matching"). No tag of
+  Vim's own help, used as a query, has more than one variable repeat.
 - `'helplang'` is taken as empty: English first, then other languages in order. Ask for a language
   with `@xx` or `lang`.
 - Text search matches plain words on one line, not Vim patterns as `:helpgrep` does.

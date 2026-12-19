@@ -302,11 +302,67 @@ def test_nested_repeat_is_reported_by_both_tag_tools(plugin, tmp_path):
     assert _read(tools, tag=query)["error"] == "pattern too complex"
 
 
-def test_unbounded_repeat_budget(library):
-    for atom in ("a*", r"a\+", r"a\{2,}", r"a\{-}"):
-        assert library.vim_regex(atom * 6)
+@pytest.mark.parametrize("choice", [
+    "a*", r"a\+", r"a\{2,}", r"a\{-}",  # unbounded
+    r"a\=", r"a\?", r"a\{0,9}", r"a\{,9}", r"a\{-1,3}",  # optional and bounded
+    r"\(a\|b\)", r"\%(a\|b\)",
+])
+def test_every_variable_repeat_and_grouped_alternative_uses_the_budget(library, choice):
+    assert library.vim_regex(choice * 6)
+    with pytest.raises(library.LookupFailed, match="pattern too complex"):
+        library.vim_regex(choice * 7)
+
+
+def test_the_budget_is_shared_and_leaves_fixed_patterns_alone(library):
+    mixed = r"a*b\+c\=d\{0,9}\(e\|f\|g\)"  # 4 repeats and 2 alternatives
+    assert library.vim_regex(mixed)
+    with pytest.raises(library.LookupFailed, match="pattern too complex"):
+        library.vim_regex(mixed + r"h\=")
+    assert library.vim_regex(r"a\{3}" * 20) == "a{3}" * 20
+    assert library.vim_regex(r"\|".join("abcdefghij")) == "a|b|c|d|e|f|g|h|i|j"  # not in a group
+
+
+@pytest.mark.parametrize("repeat", ["*", r"\+", r"\=", r"\?", r"\{1,2}", r"\{-}", r"\{30}"])
+def test_refuses_repeating_a_group_that_contains_an_alternation(library, repeat):
+    for group in (r"\(a\|a\)", r"\%(a\|ab\)", r"\(\(a\|b\)c\)"):
         with pytest.raises(library.LookupFailed, match="pattern too complex"):
-            library.vim_regex(atom * 7)
+            library.vim_regex(group + repeat)
+    assert library.vim_regex(r"\(a\|b\)\(c\)" + repeat).startswith("(a|b)(c)")
+
+
+@pytest.mark.parametrize("query", [r"?\=" * 25 + "#", r"?\{0,9}" * 25 + "#"])
+def test_bounded_repeats_are_refused_by_both_tag_tools(plugin, tmp_path, query):
+    doc = tmp_path / "doc"
+    _write(doc / "demo.txt", "*" + "a" * 40 + "*\n")
+    tools = _tools(plugin, {"paths": [str(doc)]})
+    assert _search(tools, query=query)["error"] == "pattern too complex"
+    assert _read(tools, tag=query)["error"] == "pattern too complex"
+
+
+def test_repeated_alternation_is_refused_by_the_search_tool(plugin, tmp_path):
+    doc = tmp_path / "doc"
+    _write(doc / "demo.txt", "*/\\%" + "a" * 40 + "*\n")
+    tools = _tools(plugin, {"paths": [str(doc)]})
+    # After a leading "\\%", :help passes the rest of the pattern on as it is.
+    assert _search(tools, query=r"\%a\(a\|b\)")["total"] == 1
+    assert _search(tools, query=r"\%\(a\|a\)*#")["error"] == "pattern too complex"
+
+
+def test_an_allowed_pattern_is_refused_on_a_tag_too_long_for_it(plugin, tmp_path):
+    doc = tmp_path / "doc"
+    _write(doc / "demo.txt", "*" + "a" * 200 + "*\n")
+    tools = _tools(plugin, {"paths": [str(doc)]})
+    for query in ("*" * 6 + "#", r"?\=" * 6 + "#"):
+        assert _search(tools, query=query)["error"] == "pattern too complex"
+        assert _read(tools, tag=query)["error"] == "pattern too complex"
+    assert _search(tools, query="a*a")["total"] == 1
+
+
+def test_matching_the_tags_stops_after_its_time_budget(plugin, library, tools, monkeypatch):
+    monkeypatch.setattr(library, "TAG_SECONDS", -1.0)
+    monkeypatch.setattr(library.time, "monotonic", iter(range(1, 10_000)).__next__)
+    assert "not matched within" in _search(tools, query="nu")["error"]
+    assert "not matched within" in _read(tools, tag="nu*")["error"]
 
 
 def test_wildcard_budget_is_reported_by_both_tag_tools(tools):
